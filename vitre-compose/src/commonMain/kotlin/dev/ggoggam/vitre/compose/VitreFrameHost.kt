@@ -3,6 +3,7 @@ package dev.ggoggam.vitre.compose
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import dev.ggoggam.vitre.core.frame.FramePool
+import dev.ggoggam.vitre.core.frame.WebViewPool
 import dev.ggoggam.vitre.core.net.InterceptionPolicy
 import dev.ggoggam.vitre.core.webview.DEFAULT_NAVIGATION_TIMEOUT_MS
 import dev.ggoggam.vitre.core.webview.DEFAULT_SCRIPT_TIMEOUT_MS
@@ -33,6 +34,10 @@ import dev.ggoggam.vitre.core.webview.WebViewIdentity
  * [onPoolReady] fires only after every lane has loaded and answered, because a pool handed over
  * earlier has nothing to drive. [onUnavailable] fires instead when the lanes could not be built or
  * did not load.
+ *
+ * The lanes belong to this composable: they are torn down when it leaves the composition, and a
+ * workflow still running on them fails. For lanes that have to outlive the screen, build the
+ * platform's [WebViewPool] yourself and show it with the other `VitreFrameHost`.
  */
 @Composable
 expect fun VitreFrameHost(
@@ -64,4 +69,32 @@ expect fun VitreFrameHost(
     modifier: Modifier = Modifier,
     /** What the lanes tell sites they are: the platform's WebView by default. See [WebViewIdentity]. */
     identity: WebViewIdentity = WebViewIdentity.WebView,
+)
+
+/**
+ * Shows the lanes of a pool the caller owns, without taking ownership of them.
+ *
+ * ```
+ * // Somewhere that outlives the screen:
+ * val lanes = AndroidWebViewPool(applicationContext, laneCount = 4)  // or IosWebViewPool(), CefWebViewPool.create()
+ * lanes.open()
+ * scope.launch { lanes.pool.run(workflows).collect { … } }
+ *
+ * // On a screen, whenever there is one:
+ * VitreFrameHost(lanes = lanes, modifier = Modifier.fillMaxSize())
+ *
+ * // When the work is done, from the owner:
+ * lanes.close()
+ * ```
+ *
+ * Leaving the composition takes the lanes off screen and nothing more: workflows running on them
+ * carry on. Closing the pool is the owner's call, never this composable's.
+ *
+ * [lanes] must be the platform's own pool — `AndroidWebViewPool`, `IosWebViewPool` or
+ * `CefWebViewPool` — because this has to put that pool's platform views on screen.
+ */
+@Composable
+expect fun VitreFrameHost(
+    lanes: WebViewPool,
+    modifier: Modifier = Modifier,
 )

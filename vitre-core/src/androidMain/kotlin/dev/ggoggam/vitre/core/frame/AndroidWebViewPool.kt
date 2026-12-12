@@ -3,6 +3,7 @@ package dev.ggoggam.vitre.core.frame
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -16,6 +17,7 @@ import dev.ggoggam.vitre.core.webview.WebViewController
 import dev.ggoggam.vitre.core.webview.WebViewIdentity
 import dev.ggoggam.vitre.core.webview.applyVitreLayoutParams
 import dev.ggoggam.vitre.core.webview.applyVitreWebSettings
+import dev.ggoggam.vitre.core.webview.destroyWhenDetached
 
 /**
  * A pool of lanes for Android: one `WebView` each, every site loaded as a top-level document.
@@ -45,8 +47,12 @@ import dev.ggoggam.vitre.core.webview.applyVitreWebSettings
  * site inside a document of *ours* — so a caller that wanted to frame `github.com` next to its own
  * chrome now has to render its own chrome in Compose around a lane instead.
  *
- * `docs/PARALLEL-LANES.md` has the numbers and the traps that still bite. The caller owns the
- * [webViews] and must put them in the view hierarchy.
+ * `docs/PARALLEL-LANES.md` has the numbers and the traps that still bite.
+ *
+ * The caller owns the pool, not a screen: it is drivable with the [webViews] off screen, so it can
+ * be built and run from a `Service` or a `Worker`, and shown with `VitreFrameHost(lanes)` when there
+ * is a screen to show it on. Build it from the application context if it is to outlive one screen;
+ * see `AndroidWebViewHost` for why the WebViews' context can still follow the screen they are on.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class AndroidWebViewPool(
@@ -66,13 +72,13 @@ class AndroidWebViewPool(
     navigationTimeoutMs: Long = DEFAULT_NAVIGATION_TIMEOUT_MS,
     /** What the lanes tell sites they are. See [WebViewIdentity]. */
     private val identity: WebViewIdentity = WebViewIdentity.WebView,
-) {
-    val laneIds: List<String> = Lanes.laneIds(laneCount)
+) : WebViewPool {
+    override val laneIds: List<String> = Lanes.laneIds(laneCount)
 
     private val interceptor = AndroidNetworkInterceptor(policy)
 
     /** Everything the interceptor saw, across every lane — one tap, shared by all of them. */
-    val tap: NetworkTap get() = interceptor
+    override val tap: NetworkTap get() = interceptor
 
     val webViews: List<WebView> = laneIds.map { newWebView(context) }
 
@@ -87,7 +93,7 @@ class AndroidWebViewPool(
                 )
         }
 
-    val pool: FramePool =
+    override val pool: FramePool =
         FramePool(
             laneIds = laneIds,
             tap = interceptor,
@@ -101,7 +107,18 @@ class AndroidWebViewPool(
      * showing the last run's results is indistinguishable from one that has already finished this
      * run, and that ambiguity costs more debugging time than it sounds like it should.
      */
-    suspend fun open() = pool.resetAll()
+    override suspend fun open() = pool.resetAll()
+
+    override var isClosed: Boolean = false
+        private set
+
+    override fun close() {
+        if (isClosed) return
+        isClosed = true
+        pool.close()
+        controllers.values.forEach { it.close() }
+        webViews.forEach { it.destroyWhenDetached() }
+    }
 
     /**
      * A lane is first-party on its own site, so this is about the *site's* embeds rather than about
@@ -113,7 +130,7 @@ class AndroidWebViewPool(
     }
 
     private fun newWebView(context: Context): WebView =
-        WebView(context).apply {
+        WebView(MutableContextWrapper(context)).apply {
             // A lane is handed to the caller to put in a hierarchy, so it is the caller who
             // could get the layout params wrong — and getting them wrong costs a silently blank
             // page whose DOM still extracts correctly. Defaulted here so that only a caller who

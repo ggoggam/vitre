@@ -1,22 +1,19 @@
 package dev.ggoggam.vitre.compose
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
-import dev.ggoggam.vitre.core.webview.IosWebViewController
+import dev.ggoggam.vitre.core.webview.IosWebViewHost
 import dev.ggoggam.vitre.core.webview.PageLoadException
+import dev.ggoggam.vitre.core.webview.WebViewHost
 import dev.ggoggam.vitre.core.webview.WebViewIdentity
-import dev.ggoggam.vitre.core.webview.applyVitreIdentity
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import platform.CoreGraphics.CGRectMake
-import platform.WebKit.WKContentMode
 import platform.WebKit.WKWebView
-import platform.WebKit.WKWebViewConfiguration
-import platform.WebKit.WKWebpagePreferences
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
@@ -26,65 +23,84 @@ actual fun VitreWebView(
     identity: WebViewIdentity,
 ) {
     val scope = rememberCoroutineScope()
-    // onRelease has to close the same controller the factory built, and it is handed only the
-    // WKWebView. Remembering the controller beside the factory is what connects the two; reading it
-    // back off `state` would not, because release is exactly when `state.controller` is cleared.
-    val mounted = remember { MountedController() }
+    // onRelease has to close the same host the factory built, and it is handed only the WKWebView.
+    // Remembering the host beside the factory is what connects the two; reading the controller back
+    // off `state` would not, because release is exactly when `state.controller` is cleared.
+    val mounted = remember { MountedHost() }
     UIKitView(
         modifier = modifier,
         factory = {
-            val config = WKWebViewConfiguration()
-            // The phone's page on an iPad too, as Android's WebView always gets; an iPad otherwise
-            // asks for the desktop site, which a workflow written against the mobile one cannot drive.
-            config.defaultWebpagePreferences =
-                WKWebpagePreferences().apply { preferredContentMode = WKContentMode.WKContentModeMobile }
-            // Video in the page, as Android's WebView plays it. An iPhone's WKWebView otherwise takes
-            // every play() — the page's own autoplay included — into the fullscreen player, over the
-            // app and everything around the WebView, whatever `playsinline` the page asked for.
-            config.allowsInlineMediaPlayback = true
-            config.applyVitreIdentity(identity)
-            val webView =
-                WKWebView(
-                    frame = CGRectMake(0.0, 0.0, 0.0, 0.0),
-                    configuration = config,
-                )
-            // IosWebViewController installs its own navigation delegate; nothing here may replace
-            // it, or awaited navigations would never resume.
-            val controller = IosWebViewController(webView)
-            mounted.controller = controller
+            val host = IosWebViewHost(identity)
+            mounted.host = host
             // The initial load goes through the controller, and is started undispatched so it takes
             // the controller's navigation lock right here — before the assignment below hands a
             // caller something it could immediately navigate with. Otherwise a workflow's first
             // Navigate could race this load and be resolved by it.
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
-                    controller.navigate(state.initialUrl)
+                    host.controller.navigate(state.initialUrl)
                 } catch (failure: PageLoadException) {
                     // A host page that will not load is for the workflow to report; it is not a
                     // reason to tear down the composition.
                     println("VitreWebView: initial load of ${state.initialUrl} failed: ${failure.message}")
                 }
             }
-            state.controller = controller
-            webView
+            state.controller = host.controller
+            host.webView
         },
-        onRelease = { webView ->
+        onRelease = {
             // Cleared first, so anything keyed on the controller stops before it is closed rather
             // than getting one frame in which to call a closed one.
             state.controller = null
-            // The close() is what actually frees this WKWebView: its configuration retains the
-            // script message handler strongly, so without it the whole graph outlives the screen.
-            mounted.controller?.close()
-            mounted.controller = null
-            // Not destroy() — WKWebView has no such thing. Stopping the load is what keeps a page
-            // that is still fetching from running on after its host is gone.
-            webView.stopLoading()
+            mounted.host?.close()
+            mounted.host = null
         },
     )
 }
 
-/** Carries the factory's controller across to [UIKitView]'s `onRelease`, which only sees the view. */
 @OptIn(ExperimentalForeignApi::class)
-private class MountedController {
-    var controller: IosWebViewController? = null
+@Composable
+actual fun VitreWebView(
+    host: WebViewHost,
+    modifier: Modifier,
+) {
+    val ios =
+        requireNotNull(host as? IosWebViewHost) {
+            "VitreWebView(host) on iOS shows an IosWebViewHost, not a ${host::class.simpleName}"
+        }
+    // A closed host has nothing left to show, the same on every platform.
+    if (ios.isClosed) return
+    val webView = ios.webView
+    // Keyed on the WebView so that a different host is a different view, rather than an update
+    // UIKitView would apply to the view it already has.
+    key(webView) { HostedWebView(webView, modifier) }
+}
+
+/**
+ * Puts a `WKWebView` somebody else owns on screen, and takes it off again without closing it.
+ *
+ * Shared by `VitreWebView(host)` and the lanes of `VitreFrameHost(lanes)`.
+ */
+@OptIn(ExperimentalForeignApi::class)
+@Composable
+internal fun HostedWebView(
+    webView: WKWebView,
+    modifier: Modifier,
+) {
+    UIKitView(
+        modifier = modifier,
+        factory = {
+            // Still in the last screen's hierarchy if that screen has not been released yet. UIKit
+            // would move it on its own; doing it here keeps the order of events the same as Android.
+            webView.removeFromSuperview()
+            webView
+        },
+        // Nothing to release: the WebView is not this composable's, and UIKitView takes it out of
+        // its container itself.
+    )
+}
+
+/** Carries the factory's host across to [UIKitView]'s `onRelease`, which only sees the view. */
+private class MountedHost {
+    var host: IosWebViewHost? = null
 }

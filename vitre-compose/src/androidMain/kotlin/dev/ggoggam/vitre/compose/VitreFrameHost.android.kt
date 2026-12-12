@@ -9,15 +9,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import dev.ggoggam.vitre.core.frame.AndroidWebViewPool
 import dev.ggoggam.vitre.core.frame.FramePool
+import dev.ggoggam.vitre.core.frame.WebViewPool
 import dev.ggoggam.vitre.core.net.InterceptionPolicy
 import dev.ggoggam.vitre.core.webview.WebViewIdentity
 import kotlinx.coroutines.CancellationException
@@ -59,7 +60,12 @@ actual fun VitreFrameHost(
     // Mounted before the pool is handed over, so nothing can start a workflow against a WebView
     // that is not yet in the hierarchy.
     pool.getOrNull()?.let { opened ->
-        key(opened) { LaneGrid(opened.webViews, opened.pool, modifier) }
+        key(opened) {
+            LaneGrid(opened.webViews, modifier)
+            // These lanes are this composable's, so they go with it. Closing is safe while the
+            // WebViews are still in the hierarchy: each is destroyed once it has left the window.
+            DisposableEffect(opened) { onDispose { opened.close() } }
+        }
     }
 
     LaunchedEffect(pool) {
@@ -87,9 +93,22 @@ actual fun VitreFrameHost(
  * collapses, and four collapsed WebViews look exactly like four that failed to load.
  */
 @Composable
+actual fun VitreFrameHost(
+    lanes: WebViewPool,
+    modifier: Modifier,
+) {
+    val android =
+        requireNotNull(lanes as? AndroidWebViewPool) {
+            "VitreFrameHost(lanes) on Android shows an AndroidWebViewPool, not a ${lanes::class.simpleName}"
+        }
+    // A closed pool's WebViews are destroyed, and one of those in the hierarchy blanks the window.
+    if (android.isClosed) return
+    key(android) { LaneGrid(android.webViews, modifier) }
+}
+
+@Composable
 private fun LaneGrid(
     webViews: List<WebView>,
-    pool: FramePool,
     modifier: Modifier,
 ) {
     // Derived from what the pool actually built, not from what was asked for: `forDevice` may have
@@ -105,15 +124,8 @@ private fun LaneGrid(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 row.forEach { webView ->
-                    AndroidView(
-                        modifier = Modifier.weight(1f).fillMaxSize(),
-                        factory = { webView },
-                        onRelease = { released ->
-                            pool.close()
-                            pool.allLanes[webViews.indexOf(released)].close()
-                            released.destroy()
-                        },
-                    )
+                    // Shown, never destroyed: whoever owns the pool closes it.
+                    key(webView) { HostedWebView(webView, Modifier.weight(1f).fillMaxSize()) }
                 }
                 // A last row with one lane in a two-column grid would otherwise stretch it across
                 // both, which reads as a different layout rather than as a missing lane.
