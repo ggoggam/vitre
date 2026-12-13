@@ -411,7 +411,44 @@ exception, since `WKURLSchemeHandler` refuses to register for `https`, so fixtur
 from a private scheme and nothing can rewrite a response header. The failure modes, and why the
 default reversed, are spelled out in [docs/PARALLEL-LANES.md](docs/PARALLEL-LANES.md).
 
-### 8. Let an agent drive the page
+### 8. Keep the page when the screen goes
+
+`VitreWebView(state)` and `VitreFrameHost(laneCount = …)` own their WebViews: leave the screen
+and the page goes with it, along with any workflow still running on it. When the work has to
+outlive the screen, or happen with no screen at all, own the WebView yourself and only *show* it
+from Compose.
+
+```kotlin
+// In a ViewModel, a Service, a Worker, an app-wide object: anywhere that outlives the screen.
+val host = AndroidWebViewHost(applicationContext)        // IosWebViewHost(), CefWebViewHost.create()
+val lanes = AndroidWebViewPool(applicationContext, 4)    // IosWebViewPool(4), CefWebViewPool.create(4)
+lanes.open()
+scope.launch { WorkflowEngine(host.controller).run(checkout).collect { … } }
+scope.launch { lanes.pool.run(searches).collect { … } }
+
+// On a screen, whenever there is one. Leaving it takes the views off screen and nothing more.
+VitreWebView(host = host, modifier = Modifier.fillMaxSize())
+VitreFrameHost(lanes = lanes, modifier = Modifier.fillMaxSize())
+
+// From the owner, when the work is done.
+host.close()
+lanes.close()
+```
+
+A host or pool works with nothing on screen. An Android WebView loads and runs its page off screen.
+On the iOS 27.2 simulator, so did `WKWebView`s that were never in a window: navigations, scripts
+and lane workflows all finished. On both platforms the page's own timers slow down once it is
+hidden. On Android, a host's WebView is built on a `MutableContextWrapper`: `VitreWebView` points it
+at the screen while the page is on one (`<select>` popups and dialogs need that) and back at the
+application when it leaves. So a host built from the application context survives the screen it was
+shown on, including an `Activity` recreated by a rotation.
+
+What owning the WebView does not change is what the OS does to an app in the background. Android
+cuts a cached app's network and then freezes its process unless something such as a foreground
+service keeps it in the foreground. iOS suspends the whole app a few seconds after it leaves the
+screen, apart from the time a background task buys.
+
+### 9. Let an agent drive the page
 
 `Snapshot` answers the question a hand-written workflow never has to ask: what is on this page? It
 returns the interactive and text-bearing elements as an indented outline with a handle each, the
@@ -457,7 +494,7 @@ It ships an in-process transport only, on purpose: a loopback socket would expos
 anything on the device that can reach the port, and on a WebView signed into the user's accounts
 that leaks the session, not merely the automation. See [docs/MCP.md](docs/MCP.md).
 
-### 9. Give a Koog agent the same page
+### 10. Give a Koog agent the same page
 
 If the agent is written with [Koog](https://github.com/JetBrains/koog), `vitre-koog` hands it the
 same thirteen tools as Kotlin objects, with typed arguments, no server, and the same names, so a
@@ -536,7 +573,7 @@ See [docs/CONCURRENCY.md](docs/CONCURRENCY.md) for the model and the bugs it fix
 | Module | Purpose |
 |---|---|
 | `vitre-core` | Pure KMP library: workflow DSL, engine, bridge protocol, `WebViewController` actuals, lane pool, network interception. |
-| `vitre-compose` | Compose Multiplatform layer: `VitreWebView` and `VitreFrameHost`. |
+| `vitre-compose` | Compose Multiplatform layer: `VitreWebView` and `VitreFrameHost`, which either own their WebViews or show a `WebViewHost` / `WebViewPool` you own. |
 | `vitre-agent` | What every agent adapter shares: `PageDriver`, the session registry, leases, and the prose each tool is described to a model with. |
 | `vitre-mcp` | MCP server over one or more WebViews: JSON-RPC, tool schemas, transport. |
 | `vitre-koog` | Koog tools over the same WebViews, plus a bridge for an MCP server you already run and a plugin that leases the page for an agent run. |

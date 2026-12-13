@@ -8,13 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import dev.ggoggam.vitre.core.webview.CefRuntime
-import dev.ggoggam.vitre.core.webview.CefWebViewController
+import dev.ggoggam.vitre.core.webview.CefWebViewHost
 import dev.ggoggam.vitre.core.webview.PageLoadException
+import dev.ggoggam.vitre.core.webview.WebViewHost
 import dev.ggoggam.vitre.core.webview.WebViewIdentity
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import org.cef.CefClient
 
 /**
  * The desktop host. Two differences from the other two platforms are visible to a caller.
@@ -42,28 +41,25 @@ actual fun VitreWebView(
     // Chromium's agent is already a browser's: there is nothing for an identity to change here.
     @Suppress("UNUSED_PARAMETER") identity: WebViewIdentity,
 ) {
-    var mounted by remember(state) { mutableStateOf<MountedBrowser?>(null) }
+    var mounted by remember(state) { mutableStateOf<CefWebViewHost?>(null) }
 
     LaunchedEffect(state) {
-        // A client of its own, because a CefClient holds one load handler and the controller
-        // claims it — see CefWebViewController.
-        val client = CefRuntime.newClient()
-        val controller = CefWebViewController.create(client)
-        mounted = MountedBrowser(client, controller)
+        val host = CefWebViewHost.create()
+        mounted = host
         // Started undispatched so it takes the controller's navigation lock right here — before the
         // assignment below hands a caller something it could immediately navigate with. Otherwise a
         // workflow's first Navigate could race this load and be resolved by it. Same reasoning, and
         // the same ordering, as the Android host.
         launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                controller.navigate(state.initialUrl)
+                host.controller.navigate(state.initialUrl)
             } catch (failure: PageLoadException) {
                 // A host page that will not load is for the workflow to report; it is not a reason
                 // to tear down the composition.
                 System.err.println("VitreWebView: initial load of ${state.initialUrl} failed: ${failure.message}")
             }
         }
-        state.controller = controller
+        state.controller = host.controller
     }
 
     DisposableEffect(state) {
@@ -71,31 +67,29 @@ actual fun VitreWebView(
             // Cleared first, so anything keyed on the controller stops before it is closed rather
             // than getting one frame in which to call a closed one.
             state.controller = null
-            mounted?.dispose()
+            mounted?.close()
         }
     }
 
-    // Drawn only once there is a lane to draw. Before that the host's own background shows
+    // Drawn only once there is a browser to draw. Before that the host's own background shows
     // through, which is what a caller wants while the browser is still being created.
-    mounted?.let { mount ->
-        CefSurfaceView(surface = mount.controller.surface, modifier = modifier)
-    }
+    mounted?.let { host -> CefSurfaceView(surface = host.surface, modifier = modifier) }
 }
 
 /**
- * One browser, its client, and the teardown the two of them need.
- *
- * A holder rather than two locals because disposal order matters and is easy to get wrong: the
- * controller has to give the client its handlers back before the browser goes, and the browser has
- * to go before the client, or the client disposes a browser that is still holding a renderer
- * process.
+ * Draws a browser the caller owns. The browser renders offscreen either way, so leaving the
+ * composition stops the drawing and nothing else.
  */
-private class MountedBrowser(
-    private val client: CefClient,
-    val controller: CefWebViewController,
+@Composable
+actual fun VitreWebView(
+    host: WebViewHost,
+    modifier: Modifier,
 ) {
-    fun dispose() {
-        controller.disposeBrowser()
-        runCatching { client.dispose() }
-    }
+    val cef =
+        requireNotNull(host as? CefWebViewHost) {
+            "VitreWebView(host) on the desktop shows a CefWebViewHost, not a ${host::class.simpleName}"
+        }
+    // A closed host's browser is gone, the same on every platform.
+    if (cef.isClosed) return
+    CefSurfaceView(surface = cef.surface, modifier = modifier)
 }

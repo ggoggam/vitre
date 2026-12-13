@@ -2,7 +2,9 @@
 # mise.ci.toml, which mise merges over this file only when MISE_ENV=ci.
 [tools]
 node = "24" # Executes generated snapshot/handle JavaScript in the JVM regression suite.
-ktlint = "latest"
+# Pinned: a new ktlint major reformats existing code, so CI and laptops must agree on one.
+# 2.0.0 (2026-12) adds when-entry-bracing and moves indents; adopt it in a change of its own.
+ktlint = "1.8.0"
 # The `pre-commit` task shells out to prek, so it is declared here rather than assumed present:
 # `mise install` in a fresh clone should be enough to run the hooks.
 prek = "latest"

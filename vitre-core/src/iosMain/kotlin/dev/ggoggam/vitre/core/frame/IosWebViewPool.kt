@@ -57,8 +57,8 @@ class IosWebViewPool(
     navigationTimeoutMs: Long = DEFAULT_NAVIGATION_TIMEOUT_MS,
     /** What the lanes tell sites they are. See [WebViewIdentity]. */
     private val identity: WebViewIdentity = WebViewIdentity.WebView,
-) {
-    val laneIds: List<String> = Lanes.laneIds(laneCount)
+) : WebViewPool {
+    override val laneIds: List<String> = Lanes.laneIds(laneCount)
 
     private val exchanges = LaneNetworkTap(policy)
 
@@ -69,7 +69,7 @@ class IosWebViewPool(
      * no interception hook there is nothing below the page to watch, so document loads, images and
      * stylesheets are invisible here. See [ScriptedTap].
      */
-    val tap: NetworkTap get() = exchanges
+    override val tap: NetworkTap get() = exchanges
 
     /** One per lane, in [laneIds] order. Mount these; the pool cannot drive a detached WebView. */
     val webViews: List<WKWebView> = laneIds.map { newWebView() }
@@ -88,7 +88,7 @@ class IosWebViewPool(
                 )
         }
 
-    val pool: FramePool =
+    override val pool: FramePool =
         FramePool(
             laneIds = laneIds,
             tap = exchanges,
@@ -102,14 +102,15 @@ class IosWebViewPool(
      * showing the last run's results is indistinguishable from one that has already finished this
      * run, and that ambiguity costs more debugging time than it sounds like it should.
      */
-    suspend fun open() = pool.resetAll()
+    override suspend fun open() = pool.resetAll()
 
-    private var disposed = false
+    override var isClosed: Boolean = false
+        private set
 
-    /** Releases controllers and script handlers. Call on the main thread when the host leaves. */
-    fun dispose() {
-        if (disposed) return
-        disposed = true
+    /** Releases controllers and script handlers. Call on the main thread. */
+    override fun close() {
+        if (isClosed) return
+        isClosed = true
         pool.close()
         controllers.values.forEach { it.close() }
         webViews.forEach {
@@ -117,6 +118,9 @@ class IosWebViewPool(
             it.stopLoading()
         }
     }
+
+    /** The name [close] had before every pool shared [WebViewPool]. */
+    fun dispose() = close()
 
     private fun newWebView(): WKWebView {
         val configuration = WKWebViewConfiguration()

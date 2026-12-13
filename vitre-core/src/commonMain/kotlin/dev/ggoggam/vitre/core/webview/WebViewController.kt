@@ -200,7 +200,7 @@ interface WebViewController {
      * with a new class of failure.
      *
      * Destroying the WebView itself stays the owner's job: this class did not create it, and on
-     * Android `destroy()` before detach crashes. `FramePool` lanes are not closed by anyone yet.
+     * Android `destroy()` before detach crashes. A [WebViewHost] or a lane pool's `close()` does both.
      */
     fun close()
 }

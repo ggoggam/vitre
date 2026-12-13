@@ -38,13 +38,13 @@ import java.lang.management.ManagementFactory
  * — see [CefSurface] for why a heavyweight component was the wrong trade here.
  */
 class CefWebViewPool private constructor(
-    val laneIds: List<String>,
+    override val laneIds: List<String>,
     private val clients: List<CefClient>,
     private val controllers: Map<String, CefWebViewController>,
     private val interceptor: CefNetworkInterceptor,
-) {
+) : WebViewPool {
     /** Everything the interceptor saw, across every lane — one tap, shared by all of them. */
-    val tap: NetworkTap get() = interceptor
+    override val tap: NetworkTap get() = interceptor
 
     /**
      * One per lane, in [laneIds] order. **Draw these** — a lane renders offscreen, so this is the
@@ -55,7 +55,7 @@ class CefWebViewPool private constructor(
     /** The browsers behind the lanes, for the occasional thing the controller does not expose. */
     val browsers: List<CefBrowser> = laneIds.map { controllers.getValue(it).browser }
 
-    val pool: FramePool =
+    override val pool: FramePool =
         FramePool(
             laneIds = laneIds,
             tap = interceptor,
@@ -69,7 +69,7 @@ class CefWebViewPool private constructor(
      * showing the last run's results is indistinguishable from one that has already finished this
      * run, and that ambiguity costs more debugging time than it sounds like it should.
      */
-    suspend fun open() = pool.resetAll()
+    override suspend fun open() = pool.resetAll()
 
     /**
      * Closes every controller and tears down the browsers and clients behind them.
@@ -78,7 +78,9 @@ class CefWebViewPool private constructor(
      * process, and a pool that is dropped without this leaves four of them running until the JVM
      * exits. Call it after the components have left the window.
      */
-    fun dispose() {
+    override fun close() {
+        if (isClosed) return
+        isClosed = true
         pool.close()
         controllers.values.forEach { it.disposeBrowser() }
         clients.forEach { runCatching { it.dispose() } }
@@ -86,6 +88,12 @@ class CefWebViewPool private constructor(
         // intercepted fetch must not happen on the thread CEF calls it on. See CefNetworkInterceptor.
         interceptor.dispose()
     }
+
+    override var isClosed: Boolean = false
+        private set
+
+    /** The name [close] had before every pool shared [WebViewPool]. */
+    fun dispose() = close()
 
     companion object {
         /**

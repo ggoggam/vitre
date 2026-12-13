@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.ggoggam.vitre.core.frame.CefWebViewPool
 import dev.ggoggam.vitre.core.frame.FramePool
+import dev.ggoggam.vitre.core.frame.WebViewPool
 import dev.ggoggam.vitre.core.net.InterceptionPolicy
 import dev.ggoggam.vitre.core.webview.CefSurface
 import dev.ggoggam.vitre.core.webview.WebViewIdentity
@@ -96,10 +97,24 @@ actual fun VitreFrameHost(
     // 30s later by default and 90s later for a scenario that raised the timeout for heavy sites.
     val mounted = lanes
     DisposableEffect(mounted) {
-        onDispose { mounted?.dispose() }
+        onDispose { mounted?.close() }
     }
 
     lanes?.let { LaneGrid(it.surfaces, modifier) }
+}
+
+/** Draws a pool the caller owns. The lanes render offscreen either way; leaving stops the drawing. */
+@Composable
+actual fun VitreFrameHost(
+    lanes: WebViewPool,
+    modifier: Modifier,
+) {
+    val cef =
+        requireNotNull(lanes as? CefWebViewPool) {
+            "VitreFrameHost(lanes) on the desktop shows a CefWebViewPool, not a ${lanes::class.simpleName}"
+        }
+    if (cef.isClosed) return
+    LaneGrid(cef.surfaces, modifier)
 }
 
 /**
